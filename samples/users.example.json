@@ -1,0 +1,10 @@
+[
+    {
+        "id": "user_example",
+        "username": "example_user",
+        "password": "REPLACE_WITH_PASSWORD_HASH",
+        "nickname": "サンプルユーザー",
+        "bio": "これはダミーのサンプルです。実データは data/ に置き、Git管理しないでください。",
+        "created_at": "2026-01-01 00:00:00"
+    }
+]

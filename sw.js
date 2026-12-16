@@ -1,7 +1,7 @@
-var CACHE_NAME = 'pwasample';
+var CACHE_NAME = 'opta-v2';
 var urlsToCache = [
-    '/apps/pwa/',
-    '/apps/pwa/index.html'
+    './',
+    './index.php'
 ];
 
 self.addEventListener('install', function(event) {

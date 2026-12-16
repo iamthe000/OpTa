@@ -1,10 +1,15 @@
 <?php
-session_start();
+session_start([
+    'cookie_httponly' => true,
+    'cookie_samesite' => 'Lax',
+    'cookie_secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+]);
 
-// データディレクトリの作成
-$dataDir = __DIR__ . '/data';
+// データディレクトリ（ユーザー情報・メッセージ等の秘密情報を含むため、
+// 可能であれば環境変数 OPTA_DATA_DIR で公開ディレクトリ外を指定すること）
+$dataDir = getenv('OPTA_DATA_DIR') ?: __DIR__ . '/data';
 if (!file_exists($dataDir)) {
-    mkdir($dataDir, 0755, true);
+    mkdir($dataDir, 0700, true);
 }
 
 // JSONデータベースファイル
@@ -14,26 +19,65 @@ $messagesFile = $dataDir . '/messages.json';
 
 // 初期化
 function initFiles() {
-    global $usersFile, $friendsFile, $messagesFile;
+    global $dataDir, $usersFile, $friendsFile, $messagesFile;
     if (!file_exists($usersFile)) file_put_contents($usersFile, json_encode([]));
     if (!file_exists($friendsFile)) file_put_contents($friendsFile, json_encode([]));
     if (!file_exists($messagesFile)) file_put_contents($messagesFile, json_encode([]));
+    // data/ 配下のJSON（パスワードハッシュ等を含む）への直接アクセスを遮断する
+    $htaccess = $dataDir . '/.htaccess';
+    if (!file_exists($htaccess)) {
+        file_put_contents($htaccess, "Require all denied\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n");
+    }
+    $guard = $dataDir . '/index.php';
+    if (!file_exists($guard)) {
+        file_put_contents($guard, "<?php http_response_code(403); exit;\n");
+    }
+}
+
+// CSRF対策
+function csrfToken() {
+    if (empty($_SESSION['csrf_token'])) {
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['csrf_token'];
+}
+
+function csrfField() {
+    return '<input type="hidden" name="csrf_token" value="' . htmlspecialchars(csrfToken(), ENT_QUOTES, 'UTF-8') . '">';
+}
+
+function verifyCsrf() {
+    if (!isset($_POST['csrf_token']) || !hash_equals(csrfToken(), (string)$_POST['csrf_token'])) {
+        http_response_code(403);
+        exit('不正なリクエストです。');
+    }
+}
+
+// ログイン必須の更新系処理用
+function requireLogin() {
+    if (!isset($_SESSION['user_id'])) {
+        $_SESSION['message'] = 'ログインが必要です。';
+        header('Location: ' . $_SERVER['PHP_SELF']);
+        exit;
+    }
 }
 
 initFiles();
 
 // データ読み込み
 function loadData($file) {
-    return json_decode(file_get_contents($file), true);
+    $data = json_decode((string)@file_get_contents($file), true);
+    return is_array($data) ? $data : [];
 }
 
 // データ保存
 function saveData($file, $data) {
-    file_put_contents($file, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+    file_put_contents($file, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), LOCK_EX);
 }
 
 // ユーザー登録
 if (isset($_POST['register'])) {
+    verifyCsrf();
     $username = trim($_POST['username']);
     $password = $_POST['password'];
     
@@ -69,6 +113,7 @@ if (isset($_POST['register'])) {
 
 // ログイン
 if (isset($_POST['login'])) {
+    verifyCsrf();
     $username = trim($_POST['username']);
     $password = $_POST['password'];
     
@@ -76,6 +121,8 @@ if (isset($_POST['login'])) {
     
     foreach ($users as $user) {
         if ($user['username'] === $username && password_verify($password, $user['password'])) {
+            session_regenerate_id(true);
+            unset($_SESSION['csrf_token']);
             $_SESSION['user_id'] = $user['id'];
             $_SESSION['username'] = $user['username'];
             header('Location: ' . $_SERVER['PHP_SELF']);
@@ -88,8 +135,10 @@ if (isset($_POST['login'])) {
     exit;
 }
 
-// ログアウト
-if (isset($_GET['logout'])) {
+// ログアウト（CSRF対策のためPOSTのみ）
+if (isset($_POST['logout'])) {
+    verifyCsrf();
+    $_SESSION = [];
     session_destroy();
     header('Location: ' . $_SERVER['PHP_SELF']);
     exit;
@@ -97,6 +146,8 @@ if (isset($_GET['logout'])) {
 
 // プロフィール更新
 if (isset($_POST['update_profile'])) {
+    verifyCsrf();
+    requireLogin();
     $nickname = trim($_POST['nickname']);
     $bio = trim($_POST['bio']);
     
@@ -116,6 +167,8 @@ if (isset($_POST['update_profile'])) {
 
 // フレンド追加
 if (isset($_POST['add_friend'])) {
+    verifyCsrf();
+    requireLogin();
     $friendUsername = trim($_POST['friend_username']);
     $users = loadData($usersFile);
     $friends = loadData($friendsFile);
@@ -148,6 +201,8 @@ if (isset($_POST['add_friend'])) {
 
 // メッセージ送信
 if (isset($_POST['send_message'])) {
+    verifyCsrf();
+    requireLogin();
     $toUserId = $_POST['to_user'];
     $message = trim($_POST['message']);
     
@@ -597,7 +652,10 @@ function getMessages($user1, $user2) {
                 <div class="logo">OpTa<span class="version">v3.0.1</span></div>
             </div>
             <?php if ($currentUser): ?>
-                <a href="?logout" style="color: white; text-decoration: none;">ログアウト</a>
+                <form method="POST" style="display: inline;">
+                    <?= csrfField() ?>
+                    <button type="submit" name="logout" style="background: none; border: none; color: white; cursor: pointer; font: inherit;">ログアウト</button>
+                </form>
             <?php endif; ?>
         </div>
         
@@ -610,6 +668,7 @@ function getMessages($user1, $user2) {
                 
                 <h2 style="margin-bottom: 30px; text-align: center;">ログイン</h2>
                 <form method="POST">
+                            <?= csrfField() ?>
                     <div class="form-group">
                         <label>ユーザー名</label>
                         <input type="text" name="username" required>
@@ -623,6 +682,7 @@ function getMessages($user1, $user2) {
                 
                 <h2 style="margin: 40px 0 30px; text-align: center;">新規登録</h2>
                 <form method="POST">
+                            <?= csrfField() ?>
                     <div class="form-group">
                         <label>ユーザー名（ID）</label>
                         <input type="text" name="username" required>
@@ -649,6 +709,7 @@ function getMessages($user1, $user2) {
                         <?php endif; ?>
                         
                         <form method="POST" style="margin-bottom: 20px;">
+                            <?= csrfField() ?>
                             <div class="form-group">
                                 <label>フレンド追加（ユーザー名）</label>
                                 <input type="text" name="friend_username" required>
@@ -677,6 +738,7 @@ function getMessages($user1, $user2) {
                     <div id="profile-tab" class="profile-section hidden">
                         <h3 style="margin-bottom: 20px;">プロフィール設定</h3>
                         <form method="POST">
+                            <?= csrfField() ?>
                             <div class="form-group">
                                 <label>ニックネーム</label>
                                 <input type="text" name="nickname" value="<?= htmlspecialchars($currentUser['nickname']) ?>" required>
@@ -727,7 +789,8 @@ function getMessages($user1, $user2) {
                         </div>
                         
                         <form method="POST" class="chat-input">
-                            <input type="hidden" name="to_user" value="<?= $chatUserId ?>">
+                            <?= csrfField() ?>
+                            <input type="hidden" name="to_user" value="<?= htmlspecialchars($chatUserId, ENT_QUOTES, 'UTF-8') ?>">
                             <input type="text" name="message" placeholder="メッセージを入力..." required>
                             <button type="submit" name="send_message" class="btn">送信</button>
                         </form>
@@ -785,7 +848,7 @@ function getMessages($user1, $user2) {
                             
                             messages.slice(lastMessageCount).forEach(msg => {
                                 const div = document.createElement('div');
-                                div.className = `message-bubble ${msg.from === '<?= $_SESSION['user_id'] ?>' ? 'message-sent' : 'message-received'}`;
+                                div.className = `message-bubble ${msg.from === <?= json_encode($_SESSION['user_id']) ?> ? 'message-sent' : 'message-received'}`;
                                 
                                 const msgText = document.createTextNode(msg.message);
                                 div.appendChild(msgText);
