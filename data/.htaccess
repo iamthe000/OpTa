@@ -1,0 +1,6 @@
+# data/ 配下（ユーザー情報・メッセージ等のJSON）への直接アクセスを遮断する
+Require all denied
+<IfModule !mod_authz_core.c>
+    Order deny,allow
+    Deny from all
+</IfModule>
